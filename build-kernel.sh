@@ -114,7 +114,7 @@ echo ""
 
 # Configuration Variables
 KERNEL_REPO="https://github.com/raspberrypi/linux.git"
-KERNEL_BRANCH="rpi-7.3.y"
+KERNEL_BRANCH="rpi-7.4.y"
 KERNEL_SRC_DIR="$BASE_DIR/linux"
 OUTPUT_PATH="$BASE_DIR/output"
 ARCH="arm64"
