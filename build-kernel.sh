@@ -215,6 +215,12 @@ else
     cd "$BASE_DIR"
 fi
 
+# Record the exact sources this build uses (shipped in each package's copyright file)
+KERNEL_COMMIT=$(git -C "$KERNEL_SRC_DIR" rev-parse HEAD)
+BUILD_COMMIT=$(git -C "$BASE_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")
+echo "Kernel source: $KERNEL_REPO ($KERNEL_BRANCH) at $KERNEL_COMMIT"
+echo "Build repo: https://github.com/WLAN-Pi/wlanpi-kernel at $BUILD_COMMIT"
+
 # Export environment variables
 export ARCH="$ARCH"
 export CROSS_COMPILE="$CROSS_COMPILE"
@@ -380,7 +386,35 @@ build_kernel_package() {
     rm -rf "$PKG_DIR"
     mkdir -p "$PKG_DIR/DEBIAN" \
              "$PKG_DIR/usr/local/lib/wlanpi-kernel/boot/firmware/overlays" \
-             "$PKG_DIR/lib/modules"
+             "$PKG_DIR/lib/modules" \
+             "$PKG_DIR/usr/share/doc/$PKG_NAME"
+
+    # Source location and licence
+    local DOC_DIR="$PKG_DIR/usr/share/doc/$PKG_NAME"
+    local DEFCONFIGS=""
+    if [ "$INCLUDE_PI4" == "yes" ]; then
+        DEFCONFIGS="$BCM2711_BASE_CONFIG + $(basename "$BCM2711_CUSTOM_CONFIG")"
+    fi
+    if [ "$INCLUDE_PI5" == "yes" ]; then
+        DEFCONFIGS="${DEFCONFIGS:+$DEFCONFIGS, }$BCM2712_BASE_CONFIG + $(basename "$BCM2712_CUSTOM_CONFIG")"
+    fi
+    cp "$KERNEL_SRC_DIR/COPYING" "$DOC_DIR/COPYING"
+    cp "$KERNEL_SRC_DIR/LICENSES/preferred/GPL-2.0" "$DOC_DIR/GPL-2.0"
+    cat <<EOF > "$DOC_DIR/copyright"
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: linux
+Source: https://github.com/raspberrypi/linux
+Comment: Built from $KERNEL_REPO branch $KERNEL_BRANCH
+ at commit $KERNEL_COMMIT, with the patches/ directory and config
+ $DEFCONFIGS
+ from https://github.com/WLAN-Pi/wlanpi-kernel at commit $BUILD_COMMIT.
+
+Files: *
+Copyright: Linus Torvalds and others
+License: GPL-2.0
+ See /usr/share/doc/$PKG_NAME/COPYING and
+ /usr/share/doc/$PKG_NAME/GPL-2.0.
+EOF
 
     # Copy kernel images based on what's included
     if [ "$INCLUDE_PI4" == "yes" ]; then
