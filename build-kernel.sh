@@ -369,28 +369,15 @@ fi
 echo "========================================"
 echo ""
 
-# Function to build a kernel package
-build_kernel_package() {
-    local PKG_NAME="$1"
-    local PKG_DESC="$2"
+# Write usr/share/doc/<package>/copyright, COPYING and GPL-2.0 into a package
+# tree: the source location and license for a kernel or headers package.
+write_package_docs() {
+    local PKG_DIR="$1"
+    local PKG_NAME="$2"
     local INCLUDE_PI4="$3"      # yes/no
     local INCLUDE_PI5="$4"      # yes/no
-    local PKG_VERSION="$5"      # variant-specific version
-    local PKG_DIR="$BASE_DIR/package-${PKG_NAME}"
-
-    echo ""
-    echo "========================================"
-    echo "Building package: $PKG_NAME"
-    echo "========================================"
-
-    rm -rf "$PKG_DIR"
-    mkdir -p "$PKG_DIR/DEBIAN" \
-             "$PKG_DIR/usr/local/lib/wlanpi-kernel/boot/firmware/overlays" \
-             "$PKG_DIR/lib/modules" \
-             "$PKG_DIR/usr/share/doc/$PKG_NAME"
-
-    # Source location and licence
     local DOC_DIR="$PKG_DIR/usr/share/doc/$PKG_NAME"
+    mkdir -p "$DOC_DIR"
     local DEFCONFIGS=""
     if [ "$INCLUDE_PI4" == "yes" ]; then
         DEFCONFIGS="$BCM2711_BASE_CONFIG + $(basename "$BCM2711_CUSTOM_CONFIG")"
@@ -415,6 +402,28 @@ License: GPL-2.0
  See /usr/share/doc/$PKG_NAME/COPYING and
  /usr/share/doc/$PKG_NAME/GPL-2.0.
 EOF
+}
+
+# Function to build a kernel package
+build_kernel_package() {
+    local PKG_NAME="$1"
+    local PKG_DESC="$2"
+    local INCLUDE_PI4="$3"      # yes/no
+    local INCLUDE_PI5="$4"      # yes/no
+    local PKG_VERSION="$5"      # variant-specific version
+    local PKG_DIR="$BASE_DIR/package-${PKG_NAME}"
+
+    echo ""
+    echo "========================================"
+    echo "Building package: $PKG_NAME"
+    echo "========================================"
+
+    rm -rf "$PKG_DIR"
+    mkdir -p "$PKG_DIR/DEBIAN" \
+             "$PKG_DIR/usr/local/lib/wlanpi-kernel/boot/firmware/overlays" \
+             "$PKG_DIR/lib/modules"
+
+    write_package_docs "$PKG_DIR" "$PKG_NAME" "$INCLUDE_PI4" "$INCLUDE_PI5"
 
     # Copy kernel images based on what's included
     if [ "$INCLUDE_PI4" == "yes" ]; then
@@ -695,6 +704,12 @@ for KVER in "${HEADER_VERSIONS[@]}"; do
         VARIANT_NAME="2712"
         KERNEL_PKG_NAME="$PACKAGE_NAME_2712"
         VARIANT_PKG_VERSION="$PACKAGE_VERSION_2712"
+    fi
+
+    if [ "$VARIANT_NAME" = "v8" ]; then
+        write_package_docs "$HEADERS_PKG_DIR" "$HEADERS_PACKAGE_NAME-$VARIANT_NAME" "yes" "no"
+    else
+        write_package_docs "$HEADERS_PKG_DIR" "$HEADERS_PACKAGE_NAME-$VARIANT_NAME" "no" "yes"
     fi
 
     # Create control file
