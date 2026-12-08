@@ -631,6 +631,8 @@ else
     echo "kernel=wlanpi-kernel8.img" >> "$CONFIG_TXT"
 fi
 
+sync -f "$FIRMWARE_DIR"
+
 echo "Installation complete"
 exit 0
 POSTINST_EOF
