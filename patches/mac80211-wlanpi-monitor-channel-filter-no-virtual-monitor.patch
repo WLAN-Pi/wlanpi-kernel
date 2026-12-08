@@ -1,0 +1,53 @@
+From: WLAN Pi <wlanpi-kernel local patch>
+Subject: [PATCH] wifi: mac80211: apply the monitor channel filter only with NO_VIRTUAL_MONITOR
+
+Upstream commit f92e0cf19ae0 ("wifi: mac80211: filter on monitor
+interfaces based on configured channel") landed in v6.13. The commit
+makes ieee80211_rx_monitor() skip a monitor interface when the
+interface has a channel in bss_conf.chanreq.oper and the frame arrived
+on a different frequency. The commit message limits the case to hardware
+with the NO_VIRTUAL_MONITOR feature, but the check runs for every
+driver.
+
+On hardware without NO_VIRTUAL_MONITOR, ieee80211_set_monitor_channel()
+tunes the shared virtual monitor and never writes the channel of the
+user's monitor interface. An interface that was a station keeps the
+station channel in bss_conf.chanreq.oper after the disconnect and
+after "iw dev <if> set type monitor". Every frame on the new monitor
+channel then fails the check, and the capture is empty until the
+interface is deleted and added again.
+
+Reproduction: capture in monitor mode on 2437 MHz, then switch to
+managed and associate to an open AP on channel 36 (5180 MHz) with
+"iw connect". Disconnect, switch back to monitor on 2437 MHz and
+capture again. The second capture holds 0 frames on
+mt7921u, mt7921e, mt76x2u and iwlwifi (BE200) from 6.13.12 through
+7.4.0-rc5. ath12k sets NO_VIRTUAL_MONITOR and keeps capturing.
+Removing the check on 7.1.13 and 6.13.12 brings the frames back on
+every one of those drivers.
+
+Run the check only when the hardware sets NO_VIRTUAL_MONITOR. Drivers
+with that flag (ath12k, mt7996) keep the per-channel filter. Other
+drivers deliver every received frame to every monitor interface, as
+before v6.13.
+
+Local WLAN Pi patch (not from upstream). Re-check on every kernel bump:
+drop the patch once upstream fixes the stale channel or limits the
+filter.
+
+---
+ net/mac80211/rx.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -908,7 +908,8 @@
+ 		struct cfg80211_chan_def *chandef;
+ 
+ 		chandef = &sdata->vif.bss_conf.chanreq.oper;
+-		if (chandef->chan &&
++		if (ieee80211_hw_check(&local->hw, NO_VIRTUAL_MONITOR) &&
++		    chandef->chan &&
+ 		    chandef->chan->center_freq != status->freq)
+ 			continue;
+ 
