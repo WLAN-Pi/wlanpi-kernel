@@ -20,11 +20,12 @@ interface is deleted and added again.
 Reproduction: capture in monitor mode on 2437 MHz, then switch to
 managed and associate to an open AP on channel 36 (5180 MHz) with
 "iw connect". Disconnect, switch back to monitor on 2437 MHz and
-capture again. The second capture holds 0 frames on
-mt7921u, mt7921e, mt76x2u and iwlwifi (BE200) from 6.13.12 through
-7.4.0-rc5. ath12k sets NO_VIRTUAL_MONITOR and keeps capturing.
-Removing the check on 7.1.13 and 6.13.12 brings the frames back on
-every one of those drivers.
+capture again. The second capture holds 0 frames on mt7921u and
+mt76x2u on 6.13.12, 7.1.13 and 7.4.0-rc5, and on mt7921e and iwlwifi
+(BE200) on 7.1.13 and 7.4.0-rc5. ath12k sets NO_VIRTUAL_MONITOR and
+keeps capturing. Removing the check brings the frames back on 7.1.13
+for all four drivers. On 6.13.12 only mt7921u and mt76x2u were tested,
+and removing the check brings the frames back on both.
 
 Run the check only when the hardware sets NO_VIRTUAL_MONITOR. Drivers
 with that flag (ath12k, mt7996) keep the per-channel filter. Other
