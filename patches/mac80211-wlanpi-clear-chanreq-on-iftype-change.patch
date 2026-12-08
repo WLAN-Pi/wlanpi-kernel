@@ -1,0 +1,32 @@
+From: WLAN Pi <wlanpi-kernel local patch>
+Subject: [PATCH] wifi: mac80211: clear the chanreq when the interface type changes
+
+ieee80211_setup_sdata() clears the type-dependent unions on a type
+change, but keeps vif.bss_conf.chanreq. A station or AP that becomes a
+monitor keeps the old operating channel there. Without
+NO_VIRTUAL_MONITOR, setting the monitor channel never overwrites the
+old value, and ieee80211_rx_monitor() (filter added upstream by
+f92e0cf19ae0 in v6.13) drops every frame that is not on the old
+channel. A capture after an association then holds 0 frames until the
+interface is deleted and added again (mt7921u, mt7921e, mt76x2u,
+iwlwifi). ath12k sets NO_VIRTUAL_MONITOR and is not affected.
+
+Clear the chanreq in ieee80211_setup_sdata().
+
+Fixes: f92e0cf19ae0 ("wifi: mac80211: filter on monitor interfaces based on configured channel")
+---
+ net/mac80211/iface.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/net/mac80211/iface.c b/net/mac80211/iface.c
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -1923,6 +1923,8 @@ static void ieee80211_setup_sdata(struct ieee80211_sub_if_data *sdata,
+ 	/* clear type-dependent unions */
+ 	memset(&sdata->u, 0, sizeof(sdata->u));
+ 	memset(&sdata->deflink.u, 0, sizeof(sdata->deflink.u));
++	memset(&sdata->vif.bss_conf.chanreq, 0,
++	       sizeof(sdata->vif.bss_conf.chanreq));
+ 
+ 	/* and set some type-dependent values */
+ 	sdata->vif.type = type;
