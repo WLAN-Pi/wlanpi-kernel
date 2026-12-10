@@ -28,6 +28,8 @@ BUILD_TARGET=v8 ./build-kernel.sh
 
 ## Architecture
 
+Document architectural decisions that are consequential or difficult to infer from the code. Explain why they were made, what constraints they impose and when relevant, their trade-offs. Remove obsolete decisions.
+
 ### Two kernel variants, three packages
 
 Pi 4 (BCM2711) uses 4KB pages; Pi 5 (BCM2712) uses 16KB pages — they are binary incompatible. The build produces (names use `$DEBIAN_RELEASE`, `trixie` by default):
