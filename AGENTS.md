@@ -2,6 +2,8 @@
 
 This file provides guidance to AI coding agents when working with code in this repository.
 
+Follow the org-wide agent guidance in [WLAN-Pi/developers](https://github.com/WLAN-Pi/developers/blob/main/agents/AGENTS.md).
+
 ## What this repo is
 
 Build scripts and configuration for cross-compiling a custom Linux kernel for WLAN Pi devices (Raspberry Pi 4/CM4 and Pi 5). The output is installable Debian packages, not a kernel source tree — the actual kernel source is cloned from `raspberrypi/linux` at build time into a `linux/` directory.
