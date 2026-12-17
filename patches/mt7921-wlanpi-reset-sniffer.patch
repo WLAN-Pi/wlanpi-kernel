@@ -24,8 +24,8 @@ mt7921_cancel_hw_scan() while IEEE80211_CONF_MONITOR is set.
 
 ---
  drivers/net/wireless/mediatek/mt76/mt7921/main.c |  8 ++++++++
- drivers/net/wireless/mediatek/mt76/mt7921/mcu.c  | 22 ++++++++++++++++++----
- 2 files changed, 26 insertions(+), 4 deletions(-)
+ drivers/net/wireless/mediatek/mt76/mt7921/mcu.c  | 19 ++++++++++++++-----
+ 2 files changed, 22 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/main.c b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
 index 09574d4..f3d0820 100644
@@ -54,48 +54,44 @@ index 09574d4..f3d0820 100644
  }
  
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
-index 25638c6..f172d5d 100644
+index 25638c6..57d8fb4 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
-@@ -1161,7 +1161,7 @@ int mt7921_get_txpwr_info(struct mt792x_dev *dev, struct mt7921_txpwr *txpwr)
+@@ -1161,7 +1161,6 @@ int mt7921_get_txpwr_info(struct mt792x_dev *dev, struct mt7921_txpwr *txpwr)
  int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
  			   bool enable)
  {
 -	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
-+	struct mt76_vif_link *mvif = vif ? (struct mt76_vif_link *)vif->drv_priv : NULL;
  	struct {
  		struct {
  			u8 band_idx;
-@@ -1175,7 +1175,7 @@ int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+@@ -1175,17 +1174,27 @@ int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
  		} __packed enable;
  	} req = {
  		.hdr = {
 -			.band_idx = mvif->band_idx,
-+			.band_idx = mvif ? mvif->band_idx : 0,
++			.band_idx = vif ? ((struct mt76_vif_link *)vif->drv_priv)->band_idx : 0,
  		},
  		.enable = {
  			.tag = cpu_to_le16(0),
-@@ -1183,9 +1183,23 @@ int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
- 			.enable = enable,
+ 			.len = cpu_to_le16(sizeof(struct sniffer_enable_tlv)),
+-			.enable = enable,
  		},
  	};
-+	int err;
++	int i, err;
  
 -	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER), &req, sizeof(req),
 -				 true);
-+	if (enable) {
-+		req.enable.enable = false;
-+		err = mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER),
-+					&req, sizeof(req), true);
++	for (i = 0; i <= enable; i++) {
++		req.enable.enable = i;
++		err = mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER), &req,
++					sizeof(req), true);
 +		if (err)
 +			return err;
-+		req.enable.enable = true;
 +	}
 +
-+	err = mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER), &req,
-+				sizeof(req), true);
-+	if (err || !enable || !dev->phy.rxfilter)
-+		return err;
++	if (!enable || !dev->phy.rxfilter)
++		return 0;
 +
 +	return mt7921_mcu_set_rxfilter(dev, dev->phy.rxfilter, 0, 0);
  }
