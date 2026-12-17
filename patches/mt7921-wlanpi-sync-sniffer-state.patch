@@ -1,0 +1,240 @@
+From f4bd63e8a9cb9cd9eeb2ad4721cb9f980c691139 Mon Sep 17 00:00:00 2001
+From: Josh Schmelzle <josh@joshschmelzle.com>
+Date: Thu, 17 Dec 2026 09:17:31 -0500
+Subject: [PATCH] wifi: mt76: mt7921: sync sniffer state across teardown and hw
+ scan
+
+A hardware scan overwrites MT_WF_RFCR(0) and MT_WF_RFCR1(0), and MT7961
+firmware only clears MT_WF_RFCR_DROP_OTHER_UC and MT_WF_RFCR1 on a
+0-to-1 MCU_UNI_CMD(SNIFFER) transition. Firmware sniffer state stays
+enabled across a scan when the last monitor interface stops (open_count
+reaches 0 before IEEE80211_CONF_CHANGE_MONITOR) or when a sibling
+interface scans while monitor mode is active, leaving later monitor
+captures dropping all unicast and control frames.
+
+Track phy->monitor and phy->rxfilter under dev->mt76.mutex and pass
+struct mt792x_phy to mt7921_mcu_set_sniffer(). Disable sniffer mode on
+monitor teardown when IEEE80211_CONF_MONITOR is clear, from
+mt7921_config() directly without active-interface iteration, and before
+hardware scans. Restore sniffer mode and phy->rxfilter on scan
+completion, cancellation, or start failure.
+
+Tested on MT7921AU USB (mt7921u, Linux 7.4.0-rc6, 5/6 GHz 80 MHz) across
+concurrent monitor plus scan, stop-to-zero plus scan, scan abort,
+mid-scan monitor enable, and channel switches.
+
+Fixes: cbaa0a404f8d ("mt76: mt7921: fix up the monitor mode")
+Signed-off-by: Josh Schmelzle <josh@joshschmelzle.com>
+---
+ .../net/wireless/mediatek/mt76/mt7921/main.c  | 60 ++++++++++++++++---
+ .../net/wireless/mediatek/mt76/mt7921/mcu.c   |  7 +--
+ .../wireless/mediatek/mt76/mt7921/mt7921.h    |  3 +-
+ drivers/net/wireless/mediatek/mt76/mt792x.h   |  1 +
+ 4 files changed, 58 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/main.c b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+index 09574d441..9ab889aca 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+@@ -359,6 +359,23 @@ mt7921_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+ 	return ret;
+ }
+ 
++static void
++mt7921_remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
++{
++	struct mt792x_dev *dev = mt792x_hw_dev(hw);
++	struct mt792x_phy *phy = mt792x_hw_phy(hw);
++
++	if (vif->type == NL80211_IFTYPE_MONITOR &&
++	    !(hw->conf.flags & IEEE80211_CONF_MONITOR)) {
++		mt792x_mutex_acquire(dev);
++		phy->monitor = false;
++		mt7921_mcu_set_sniffer(phy, false);
++		mt792x_mutex_release(dev);
++	}
++
++	mt792x_remove_interface(hw, vif);
++}
++
+ static void mt7921_roc_iter(void *priv, u8 *mac,
+ 			    struct ieee80211_vif *vif)
+ {
+@@ -599,6 +616,15 @@ mt7921_pm_interface_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
+ 	}
+ }
+ 
++static void mt7921_set_sniffer(struct mt792x_phy *phy, bool enable)
++{
++	if (mt7921_mcu_set_sniffer(phy, enable))
++		return;
++
++	if (enable && phy->rxfilter)
++		mt7921_mcu_set_rxfilter(phy->dev, phy->rxfilter, 0, 0);
++}
++
+ static void
+ mt7921_sniffer_interface_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
+ {
+@@ -607,7 +633,6 @@ mt7921_sniffer_interface_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
+ 	struct mt76_connac_pm *pm = &dev->pm;
+ 	bool monitor = !!(hw->conf.flags & IEEE80211_CONF_MONITOR);
+ 
+-	mt7921_mcu_set_sniffer(dev, vif, monitor);
+ 	pm->enable = pm->enable_user && !monitor;
+ 	pm->ds_enable = pm->ds_enable_user && !monitor;
+ 
+@@ -652,6 +677,11 @@ static int mt7921_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
+ 	}
+ 
+ 	if (changed & IEEE80211_CONF_CHANGE_MONITOR) {
++		phy->monitor = !!(hw->conf.flags & IEEE80211_CONF_MONITOR);
++
++		if (!phy->monitor ||
++		    !test_bit(MT76_HW_SCANNING, &phy->mt76->state))
++			mt7921_set_sniffer(phy, phy->monitor);
+ 		ieee80211_iterate_active_interfaces_mtx(hw,
+ 							IEEE80211_IFACE_ITER_RESUME_ALL,
+ 							mt7921_sniffer_interface_iter, dev);
+@@ -681,9 +711,8 @@ static void mt7921_configure_filter(struct ieee80211_hw *hw,
+ 	MT7921_FILTER(FIF_CONTROL, CONTROL);
+ 	MT7921_FILTER(FIF_OTHER_BSS, OTHER_BSS);
+ 
+-	phy->rxfilter = flags;
+-
+ 	mt792x_mutex_acquire(dev);
++	phy->rxfilter = flags;
+ 	mt7921_mcu_set_rxfilter(dev, flags, 0, 0);
+ 	mt792x_mutex_release(dev);
+ 
+@@ -1024,6 +1053,7 @@ void mt7921_scan_work(struct work_struct *work)
+ 
+ 	while (true) {
+ 		struct mt76_connac2_mcu_rxd *rxd;
++		bool scan_done = false;
+ 		struct sk_buff *skb;
+ 
+ 		spin_lock_bh(&phy->dev->mt76.lock);
+@@ -1044,8 +1074,16 @@ void mt7921_scan_work(struct work_struct *work)
+ 			mt7921_regd_change(phy, event->alpha2);
+ 		}
+ 
+-		if (test_and_clear_bit(MT76_HW_SCANNING,
+-				       &phy->mt76->state)) {
++		if (test_bit(MT76_HW_SCANNING, &phy->mt76->state)) {
++			mt792x_mutex_acquire(phy->dev);
++			scan_done = test_and_clear_bit(MT76_HW_SCANNING,
++						       &phy->mt76->state);
++			if (scan_done && phy->monitor)
++				mt7921_set_sniffer(phy, true);
++			mt792x_mutex_release(phy->dev);
++		}
++
++		if (scan_done) {
+ 			struct cfg80211_scan_info info = {
+ 				.aborted = false,
+ 			};
+@@ -1061,11 +1099,16 @@ mt7921_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 	       struct ieee80211_scan_request *req)
+ {
+ 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
++	struct mt792x_phy *phy = mt792x_hw_phy(hw);
+ 	struct mt76_phy *mphy = hw->priv;
+ 	int err;
+ 
+ 	mt792x_mutex_acquire(dev);
++	if (phy->monitor && !test_bit(MT76_HW_SCANNING, &mphy->state))
++		mt7921_mcu_set_sniffer(phy, false);
+ 	err = mt76_connac_mcu_hw_scan(mphy, vif, req);
++	if (err && phy->monitor && !test_bit(MT76_HW_SCANNING, &mphy->state))
++		mt7921_set_sniffer(phy, true);
+ 	mt792x_mutex_release(dev);
+ 
+ 	return err;
+@@ -1075,10 +1118,13 @@ static void
+ mt7921_cancel_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+ {
+ 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
++	struct mt792x_phy *phy = mt792x_hw_phy(hw);
+ 	struct mt76_phy *mphy = hw->priv;
+ 
+ 	mt792x_mutex_acquire(dev);
+ 	mt76_connac_mcu_cancel_hw_scan(mphy, vif);
++	if (phy->monitor)
++		mt7921_set_sniffer(phy, true);
+ 	mt792x_mutex_release(dev);
+ }
+ 
+@@ -1423,7 +1469,7 @@ mt7921_change_chanctx(struct ieee80211_hw *hw,
+ 
+ 	mt792x_mutex_acquire(phy->dev);
+ 	if (vif->type == NL80211_IFTYPE_MONITOR) {
+-		mt7921_mcu_set_sniffer(mvif->phy->dev, vif, true);
++		mt7921_mcu_set_sniffer(mvif->phy, true);
+ 		mt7921_mcu_config_sniffer(mvif, ctx);
+ 	} else {
+ 		mt76_connac_mcu_uni_set_chctx(mvif->phy->mt76, &mvif->bss_conf.mt76, ctx);
+@@ -1566,7 +1612,7 @@ const struct ieee80211_ops mt7921_ops = {
+ 	.start = mt7921_start,
+ 	.stop = mt7921_stop,
+ 	.add_interface = mt7921_add_interface,
+-	.remove_interface = mt792x_remove_interface,
++	.remove_interface = mt7921_remove_interface,
+ 	.config = mt7921_config,
+ 	.conf_tx = mt792x_conf_tx,
+ 	.configure_filter = mt7921_configure_filter,
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+index 25638c68c..ff0da1940 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+@@ -1158,10 +1158,9 @@ int mt7921_get_txpwr_info(struct mt792x_dev *dev, struct mt7921_txpwr *txpwr)
+ 	return 0;
+ }
+ 
+-int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+-			   bool enable)
++int mt7921_mcu_set_sniffer(struct mt792x_phy *phy, bool enable)
+ {
+-	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
++	struct mt792x_dev *dev = phy->dev;
+ 	struct {
+ 		struct {
+ 			u8 band_idx;
+@@ -1175,7 +1174,7 @@ int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+ 		} __packed enable;
+ 	} req = {
+ 		.hdr = {
+-			.band_idx = mvif->band_idx,
++			.band_idx = phy->mt76->band_idx,
+ 		},
+ 		.enable = {
+ 			.tag = cpu_to_le16(0),
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
+index 3baf60946..a7397d71b 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
+@@ -324,8 +324,7 @@ void mt7921_mcu_set_suspend_iter(void *priv, u8 *mac,
+ 				 struct ieee80211_vif *vif);
+ void mt7921_set_ipv6_ns_work(struct work_struct *work);
+ 
+-int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+-			   bool enable);
++int mt7921_mcu_set_sniffer(struct mt792x_phy *phy, bool enable);
+ int mt7921_mcu_config_sniffer(struct mt792x_vif *vif,
+ 			      struct ieee80211_chanctx_conf *ctx);
+ int mt7921_mcu_get_temperature(struct mt792x_phy *phy);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x.h b/drivers/net/wireless/mediatek/mt76/mt792x.h
+index a7d71e007..7a109ac5c 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt792x.h
++++ b/drivers/net/wireless/mediatek/mt76/mt792x.h
+@@ -240,6 +240,7 @@ struct mt792x_phy {
+ 	wait_queue_head_t roc_wait;
+ 	u8 roc_token_id;
+ 	bool roc_grant;
++	bool monitor;
+ };
+ 
+ struct mt792x_irq_map {
+-- 
+2.56.1
+
