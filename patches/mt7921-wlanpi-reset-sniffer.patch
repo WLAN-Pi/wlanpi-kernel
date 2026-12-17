@@ -1,0 +1,103 @@
+From: WLAN Pi <wlanpi-kernel local patch>
+Subject: [PATCH] wifi: mt76: mt7921: reset sniffer state on enable and hw scan
+
+A hardware scan overwrites MT_WF_RFCR(0) to 0x000cef1a and
+MT_WF_RFCR1(0) to 0x7fc019d0. MT7961 firmware clears
+MT_WF_RFCR_DROP_OTHER_UC (bit 18), MT_WF_RFCR_DROP_VERSION (bit 3), and
+MT_WF_RFCR1 mask 0x7fc01800 only on a 0-to-1 transition of
+MCU_UNI_CMD(SNIFFER).
+
+Firmware sniffer state stays enabled across a hardware scan in two
+cases: when all interfaces go down (ieee80211_do_stop() returns early at
+open_count == 0 before IEEE80211_CONF_CHANGE_MONITOR), and when a
+sibling managed interface scans while IEEE80211_CONF_MONITOR is set.
+Later monitor setup sends enable=1 while firmware already records
+sniffer as enabled, leaving MT_WF_RFCR(0) at 0x0004000a and
+MT_WF_RFCR1(0) at 0x7fc01800 so capture drops all unicast and control
+frames.
+
+Force a 0-to-1 transition in mt7921_mcu_set_sniffer() when enabling
+sniffer mode and reapply the saved RX filter afterward. Allow a null vif
+in mt7921_mcu_set_sniffer(), and restore sniffer mode when a hardware
+scan finishes in mt7921_scan_work() or cancels in
+mt7921_cancel_hw_scan() while IEEE80211_CONF_MONITOR is set.
+
+---
+ drivers/net/wireless/mediatek/mt76/mt7921/main.c |  8 ++++++++
+ drivers/net/wireless/mediatek/mt76/mt7921/mcu.c  | 22 ++++++++++++++++++----
+ 2 files changed, 26 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/main.c b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+index 09574d4..f3d0820 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+@@ -1050,6 +1050,12 @@ void mt7921_scan_work(struct work_struct *work)
+ 				.aborted = false,
+ 			};
+ 
++			if (phy->mt76->hw->conf.flags & IEEE80211_CONF_MONITOR) {
++				mt792x_mutex_acquire(phy->dev);
++				mt7921_mcu_set_sniffer(phy->dev, NULL, true);
++				mt792x_mutex_release(phy->dev);
++			}
++
+ 			ieee80211_scan_completed(phy->mt76->hw, &info);
+ 		}
+ 		dev_kfree_skb(skb);
+@@ -1079,6 +1085,8 @@ mt7921_cancel_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+ 
+ 	mt792x_mutex_acquire(dev);
+ 	mt76_connac_mcu_cancel_hw_scan(mphy, vif);
++	if (hw->conf.flags & IEEE80211_CONF_MONITOR)
++		mt7921_mcu_set_sniffer(dev, vif, true);
+ 	mt792x_mutex_release(dev);
+ }
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+index 25638c6..f172d5d 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+@@ -1161,7 +1161,7 @@ int mt7921_get_txpwr_info(struct mt792x_dev *dev, struct mt7921_txpwr *txpwr)
+ int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+ 			   bool enable)
+ {
+-	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
++	struct mt76_vif_link *mvif = vif ? (struct mt76_vif_link *)vif->drv_priv : NULL;
+ 	struct {
+ 		struct {
+ 			u8 band_idx;
+@@ -1175,7 +1175,7 @@ int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+ 		} __packed enable;
+ 	} req = {
+ 		.hdr = {
+-			.band_idx = mvif->band_idx,
++			.band_idx = mvif ? mvif->band_idx : 0,
+ 		},
+ 		.enable = {
+ 			.tag = cpu_to_le16(0),
+@@ -1183,9 +1183,23 @@ int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+ 			.enable = enable,
+ 		},
+ 	};
++	int err;
+ 
+-	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER), &req, sizeof(req),
+-				 true);
++	if (enable) {
++		req.enable.enable = false;
++		err = mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER),
++					&req, sizeof(req), true);
++		if (err)
++			return err;
++		req.enable.enable = true;
++	}
++
++	err = mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER), &req,
++				sizeof(req), true);
++	if (err || !enable || !dev->phy.rxfilter)
++		return err;
++
++	return mt7921_mcu_set_rxfilter(dev, dev->phy.rxfilter, 0, 0);
+ }
+ 
+ int mt7921_mcu_config_sniffer(struct mt792x_vif *vif,
